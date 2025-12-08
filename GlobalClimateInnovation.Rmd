@@ -1,0 +1,1329 @@
+---
+title: "mengRegression"
+output:
+  word_document: default
+  html_document: default
+date: "2025-09-22"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+```{r}
+
+library(readxl)
+library(dplyr)
+library(plm)
+library(ggplot2)
+```
+
+```{r}
+
+library(readxl)
+library(dplyr)
+library(countrycode)   
+
+
+consumption <- read_excel("0_Regression analysis dataset.xlsx", sheet = "1 Consumption per capita")
+population  <- read_excel("0_Regression analysis dataset.xlsx", sheet = "2_Population")
+technology  <- read_excel("0_Regression analysis dataset.xlsx", sheet = "3_Technology")
+cons_comp   <- read_excel("0_Regression analysis dataset.xlsx", sheet = "4_Consumption_composition")
+trade       <- read_excel("0_Regression analysis dataset.xlsx", sheet = "5_International trade")
+carbon_int  <- read_excel("0_Regression analysis dataset.xlsx", sheet = "6_Carbon intensity of electrici")
+degree_days <- read_excel("0_Regression analysis dataset.xlsx", sheet = "7_Heating and cooling degree da")
+ranking <- read.csv("country_sector_year_ranking.csv")
+
+consumption <- consumption %>%
+  rename(country = `Country Name`, iso3 = `Country Code`)
+
+population <- population %>%
+  rename(country = `Country Name`, iso3 = `Country Code`)
+
+technology <- technology %>%
+  rename(country = countries) %>%
+  mutate(iso3 = countrycode(country, "iso2c", "iso3c"))
+
+cons_comp <- cons_comp %>%
+  rename(iso3 = Country) %>%
+  mutate(country = countrycode(iso3, "iso3c", "country.name"))
+
+trade <- trade %>%
+  rename(country = Entity, iso3 = Code)
+
+carbon_int <- carbon_int %>%
+  rename(country = Entity, iso3 = Code)
+
+degree_days <- degree_days %>%
+  rename(iso3 = iso3, country = country)
+ranking <- ranking %>%
+  mutate(
+    iso3 = countrycode(country, "iso2c", "iso3c"),
+    iso3 = case_when(
+      country == "XK" ~ "XKO",  
+      country == "SU" ~ "SUN",  
+      TRUE ~ iso3
+    )
+  )
+
+
+```
+```{r}
+library(tidyr)
+consumption_long <- consumption %>%
+  pivot_longer(
+    cols = matches("^(19|20)"),    
+    names_to = "year",
+    values_to = "consumption_per_capita"
+  ) %>%
+  mutate(
+    year = as.integer(substr(year, 1, 4))
+  ) %>%
+  arrange(iso3, year)
+
+```
+
+```{r}
+population_long <- population %>%
+  pivot_longer(
+    cols = matches("^(19|20)"),
+    names_to = "year",
+    values_to = "population"
+  ) %>%
+  mutate(
+    year = as.integer(substr(year, 1, 4))
+  ) %>%
+  arrange(iso3, year)
+```
+```{r}
+library(zoo)
+```
+```{r}
+consumption_long <- consumption_long %>%
+  rename(year = year, iso3 = iso3, country = country)
+
+population_long <- population_long %>%
+  rename(year = year, iso3 = iso3, country = country)
+
+technology <- technology %>%
+  rename(year_min = earliest_year, year_max = latest_year) 
+
+cons_comp <- cons_comp %>%
+  rename(year = Year, country = country, iso3 = iso3)
+
+trade <- trade %>%
+  rename(year = Year, country = country, iso3 = iso3)
+
+carbon_int <- carbon_int %>%
+  rename(year = Year, country = country, iso3 = iso3)
+
+degree_days <- degree_days %>%
+  rename(year = year, country = country, iso3 = iso3)
+```
+```{r}
+
+consumption_long <- consumption_long %>%
+  mutate(year = as.integer(year))
+
+population_long <- population_long %>%
+  mutate(year = as.integer(year))
+
+cons_comp <- cons_comp %>%
+  mutate(year = as.integer(year))
+
+trade <- trade %>%
+  mutate(year = as.integer(year))
+
+carbon_int <- carbon_int %>%
+  mutate(year = as.integer(year))
+
+degree_days <- degree_days %>%
+  mutate(year = as.integer(year))
+
+```
+```{r}
+
+```
+
+
+```{r}
+
+
+panel_data <- consumption_long %>%
+  left_join(population_long,  by = c("iso3", "year")) %>%
+  left_join(technology,       by = "iso3") %>%
+  left_join(cons_comp,        by = c("iso3", "year")) %>%
+  left_join(trade,            by = c("iso3", "year")) %>%
+  left_join(carbon_int,       by = c("iso3", "year")) %>%
+  left_join(degree_days,      by = c("iso3", "year")) %>%
+  left_join(ranking, by = c("iso3", "year"))
+
+
+
+```
+```{r}
+panel_data <- panel_data %>% select(-`...18`)
+```
+
+```{r}
+panel_data <- panel_data %>%
+  mutate(num_patents = ifelse(is.na(num_patents), 0, num_patents),
+         country_patent_quality_index = ifelse(is.na(country_patent_quality_index), 0, country_patent_quality_index))
+
+```
+```{r}
+library(dplyr)
+library(plm)
+
+panel_data <- panel_data %>%
+  select(-matches("Series Name"), -matches("Series Code")) %>%
+  rename(
+    trade_emissions   = `Annual CO‚ÇÇ emissions embedded in trade`,
+    carbon_intensity  = `Carbon intensity of electricity - gCO2/kWh`
+  )
+
+
+sector_vars <- c(
+  "Agriculture_hunting_forestry",
+  "Fishing_aquaculture",
+  "Mining_quarrying_energy_products",
+  "Mining_quarrying_nonenergy_products",
+  "Mining_support_services",
+  "Food_beverages_tobacco",
+  "Textiles_leather_footwear",
+  "Wood_products",
+  "Paper_printing",
+  "Coke_refined_petroleum",
+  "Chemicals",  
+  "Pharmaceuticals",
+  "Rubber_plastics",
+  "Other_nonmetallic_minerals",
+  "Basic_metals",
+  "Fabricated_metals",
+  "Computer_electronics_optics",
+  "Electrical_equipment",
+  "Machinery_equipment_nec",
+  "Motor_vehicles_trailers",
+  "Other_transport_equipment",
+  "Manufacturing_repair_installation",
+  "Electricity_gas_steam_aircon",
+  "Water_waste_remediation",
+  "Construction",
+  "Wholesale_retail_repair",
+  "Land_transport_pipelines",
+  "Water_transport",
+  "Air_transport",
+  "Warehousing_support_transport",
+  "Postal_courier",
+  "Accommodation_food",
+  "Publishing_broadcasting",
+  "Telecommunications",
+  "IT_information_services",
+  "Financial_insurance",
+  "Real_estate",
+  "Professional_scientific_technical",
+  "Administrative_support",
+  "Public_admin_defence",
+  "Education",
+  "Health_social_work",
+  "Arts_entertainment_recreation",
+  "Other_services",
+  "Household_employers"
+)
+
+
+
+formula_emissions <- as.formula(
+  paste("log1p(trade_emissions) ~ 
+         num_patents + country_patent_quality_index + 
+         population + consumption_per_capita + 
+         HDD_degC_days + CDD_degC_days + carbon_intensity + 
+         LI_plus_rank +",   
+        paste(sector_vars, collapse = " + "))
+)
+
+
+
+
+
+```
+```{r}
+panel_data <- panel_data %>%
+  mutate(
+    population = as.numeric(population),
+    consumption_per_capita = as.numeric(consumption_per_capita),
+    num_patents = as.numeric(num_patents),
+    country_patent_quality_index = as.numeric(country_patent_quality_index),
+    trade_emissions = as.numeric(trade_emissions),
+    HDD_degC_days = as.numeric(HDD_degC_days),
+    CDD_degC_days = as.numeric(CDD_degC_days)
+  )
+```
+```{r}
+library(dplyr)
+library(zoo)
+
+panel_data <- panel_data %>%
+  group_by(iso3) %>%
+  mutate(
+    across(
+      c(population, consumption_per_capita, trade_emissions,
+        HDD_degC_days, CDD_degC_days),
+      ~ na.approx(., year, na.rm = FALSE)
+    )
+  ) %>%
+  ungroup()
+```
+```{r}
+panel_data <- panel_data %>%
+  group_by(iso3) %>%
+  mutate(
+    across(
+      c(population, consumption_per_capita, trade_emissions,
+        HDD_degC_days, CDD_degC_days),
+      ~ zoo::na.approx(., year, na.rm = FALSE, rule = 2) 
+    )
+  ) %>%
+  ungroup()
+```
+```{r}
+panel_data <- panel_data %>%
+  mutate(
+    across(
+      c(num_patents, country_patent_quality_index,
+        A01_02:C31T33), 
+      ~ replace_na(., 0)
+    )
+  )
+```
+
+```{r}
+panel_data <- panel_data %>%
+  group_by(iso3) %>%
+  mutate(
+
+    across(
+      c(population, consumption_per_capita, trade_emissions,
+        HDD_degC_days, CDD_degC_days),
+      ~ na.approx(., year, na.rm = FALSE, rule = 2)
+    )
+  ) %>%
+  ungroup() %>%
+  
+
+  mutate(
+    across(
+      c(num_patents, avg_forward_cites, avg_family_size, avg_claims,
+        avg_ipc_scope, avg_norm_cites, avg_norm_family,
+        avg_norm_claims, avg_norm_ipc_scope,
+        country_patent_quality_index, country_patent_quality_median,
+        total_citations, quality_std, quality_rank),
+      ~ replace_na(., 0)
+    )
+  ) %>%
+  
+
+  mutate(
+    across(D:T, ~ replace_na(., 0))
+  )
+```
+```{r}
+panel_data <- panel_data %>%
+  dplyr::select(-any_of(c("year_min", "year_max")))
+
+```
+
+```{r}
+#colSums(is.na(panel_data))
+
+```
+```{r}
+panel_data <- panel_data %>%
+  group_by(iso3) %>%
+  mutate(
+    across(
+      c(population, consumption_per_capita, trade_emissions,
+        HDD_degC_days, CDD_degC_days),
+      ~ na.approx(., year, na.rm = FALSE, rule = 2)
+    )
+  ) %>%
+  ungroup() %>%
+  
+  select(-matches("^country\\.x"), -matches("^country\\.y")) %>%
+  
+  filter(!is.na(carbon_intensity))
+```
+```{r}
+sector_map <- c(
+  "A01_02" = "Agriculture_hunting_forestry",
+  "A03"    = "Fishing_aquaculture",
+  "B05_06" = "Mining_quarrying_energy_products",
+  "B07_08" = "Mining_quarrying_nonenergy_products",
+  "B09"    = "Mining_support_services",
+  "C10T12" = "Food_beverages_tobacco",
+  "C13T15" = "Textiles_leather_footwear",
+  "C16"    = "Wood_products",
+  "C17_18" = "Paper_printing",
+  "C19"    = "Coke_refined_petroleum",
+  "C20"    = "Chemicals",
+  "C21"    = "Pharmaceuticals",
+  "C22"    = "Rubber_plastics",
+  "C23"    = "Other_nonmetallic_minerals",
+  "C24"    = "Basic_metals",
+  "C25"    = "Fabricated_metals",
+  "C26"    = "Computer_electronics_optics",
+  "C27"    = "Electrical_equipment",
+  "C28"    = "Machinery_equipment_nec",
+  "C29"    = "Motor_vehicles_trailers",
+  "C30"    = "Other_transport_equipment",
+  "C31T33" = "Manufacturing_repair_installation",
+  "D"      = "Electricity_gas_steam_aircon",
+  "E"      = "Water_waste_remediation",
+  "F"      = "Construction",
+  "G"      = "Wholesale_retail_repair",
+  "H49"    = "Land_transport_pipelines",
+  "H50"    = "Water_transport",
+  "H51"    = "Air_transport",
+  "H52"    = "Warehousing_support_transport",
+  "H53"    = "Postal_courier",
+  "I"      = "Accommodation_food",
+  "J58T60" = "Publishing_broadcasting",
+  "J61"    = "Telecommunications",
+  "J62_63" = "IT_information_services",
+  "K"      = "Financial_insurance",
+  "L"      = "Real_estate",
+  "M"      = "Professional_scientific_technical",
+  "N"      = "Administrative_support",
+  "O"      = "Public_admin_defence",
+  "P"      = "Education",
+  "Q"      = "Health_social_work",
+  "R"      = "Arts_entertainment_recreation",
+  "S"      = "Other_services",
+  "T"      = "Household_employers"
+)
+panel_data <- panel_data %>%
+  group_by(iso3) %>%
+  mutate(
+    
+    across(
+      c(population, consumption_per_capita,
+        HDD_degC_days, CDD_degC_days,
+        trade_emissions, carbon_intensity),
+      ~ na.approx(., x = year, na.rm = FALSE)
+    ),
+    
+
+    across(
+      c(population, HDD_degC_days, CDD_degC_days, carbon_intensity),
+      ~ na.locf(., na.rm = FALSE)
+    ) %>%
+    mutate(
+      across(
+        c(population, HDD_degC_days, CDD_degC_days, carbon_intensity),
+        ~ na.locf(., fromLast = TRUE, na.rm = FALSE)
+      )
+    )
+  ) %>%
+  ungroup()
+
+panel_data <- panel_data %>%
+  rename_with(~ sector_map[.x], .cols = intersect(names(cons_comp), names(sector_map)))
+panel_data <- panel_data %>%
+  mutate(
+    LI_plus_rank = ifelse(is.na(LI_plus_rank), 0, LI_plus_rank),
+    LI_raw_rank  = ifelse(is.na(LI_raw_rank), 0, LI_raw_rank)
+  )
+```
+```{r}
+panel_data <- panel_data %>%
+  mutate(
+    trade_emissions = replace_na(trade_emissions, 0),
+    HDD_degC_days = replace_na(HDD_degC_days, 0),
+    CDD_degC_days = replace_na(CDD_degC_days, 0)
+  )
+
+```
+```{r}
+panel_data <- panel_data %>%
+  mutate(
+    sector  = replace_na(sector, "Unknown"),
+    LI_raw  = replace_na(LI_raw, 0),
+    LI_plus = replace_na(LI_plus, 0)
+  )
+```
+```{r}
+panel_data <- panel_data %>%
+  mutate(
+    trade_emissions = as.numeric(trade_emissions),
+    trade_emissions = ifelse(is.na(trade_emissions), 0, trade_emissions),
+    trade_emissions = pmax(trade_emissions, 0)  
+  )
+```
+
+
+```{r}
+lm_model <- lm(formula_emissions, data = panel_data, na.action = na.omit)
+summary(lm_model)
+```
+
+
+
+
+
+```{r}
+
+panel_data <- panel_data %>%
+  mutate(
+    log_patents = log1p(num_patents),
+    log_emissions = log1p(trade_emissions),
+    z_patents = scale(log_patents)[,1],
+    z_emissions = scale(log_emissions)[,1]
+  )
+panel_data_filtered <- panel_data %>%
+  filter(
+    country_patent_quality_index > 0,
+    trade_emissions > 0
+  )
+
+ggplot(panel_data_filtered, aes(x = z_patents, y = z_emissions)) +
+  geom_point(alpha = 0.3, color = "steelblue") +
+  geom_smooth(method = "lm", color = "darkred", se = TRUE) +
+  labs(
+    title = "Standardized Relationship: Innovation vs. Trade Emissions",
+    subtitle = "Both variables scaled (mean 0, sd 1) for clearer visualization",
+    x = "Standardized Log(Number of Patents)",
+    y = "Standardized Log(Trade Emissions)"
+  ) +
+  theme_minimal(base_size = 13)
+```
+```{r}
+
+ggplot(panel_data_filtered, aes(x = carbon_intensity, y = log1p(trade_emissions))) +
+  geom_point(alpha = 0.4, color = "darkorange") +
+  geom_smooth(method = "lm", color = "darkred", se = TRUE, linewidth = 1) +
+  labs(
+    title = "Carbon Intensity and National Emissions",
+    subtitle = "Countries with lower carbon intensity tend to emit less CO₂ overall",
+    x = "Carbon Intensity (gCO2/kWh)",
+    y = "Log(Trade Emissions + 1)"
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+```{r}
+library(dplyr)
+
+panel_data_filtered <- panel_data %>%
+  filter(
+    country_patent_quality_index > 0,
+    trade_emissions > 0
+  )
+
+ggplot(panel_data_filtered, aes(x = country_patent_quality_index, y = log1p(trade_emissions))) +
+  geom_point(alpha = 0.4, color = "mediumseagreen") +
+  geom_smooth(method = "lm", color = "darkgreen", se = TRUE, linewidth = 1.1) +
+  labs(
+    title = "Innovation Quality and National CO₂ Emissions",
+    subtitle = "Higher-quality patents correlate with higher national emissions",
+    x = "Patent Quality Index",
+    y = "Log(Trade Emissions + 1)"
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+```{r}
+library(broom)
+library(ggplot2)
+library(dplyr)
+library(scales)
+
+
+coef_std <- broom::tidy(lm_model, conf.int = TRUE) %>%
+  filter(!grepl("Agriculture|Fishing|Mining|Food|Textiles|Wood|Paper|Coke|Chemical|Pharma|Rubber|Metal|Fabricated|Computer|Electrical|Machinery|Motor|Transport|Manufacturing|Electricity|Water|Construction|Wholesale|Land|Water_|Air_|Warehousing|Postal|Accommodation|Publishing|Telecommunications|IT_|Financial|Real_estate|Professional|Administrative|Public|Education|Health|Arts|Other|Household", term)) %>%
+  filter(term != "(Intercept)") %>%
+  mutate(
+    term = case_when(
+      term == "num_patents" ~ "Innovation Quantity (Patents)",
+      term == "country_patent_quality_index" ~ "Innovation Quality Index",
+      term == "population" ~ "Population Size",
+      term == "consumption_per_capita" ~ "Consumption per Capita",
+      term == "HDD_degC_days" ~ "Heating Degree Days",
+      term == "CDD_degC_days" ~ "Cooling Degree Days",
+      term == "carbon_intensity" ~ "Carbon Intensity of Electricity",
+      term == "LI_plus_rank" ~ "Low-Income Plus Rank",
+      TRUE ~ term
+    )
+  )
+
+
+coef_std <- coef_std %>%
+  mutate(std_estimate = scale(estimate)[,1],
+         std_low = scale(conf.low)[,1],
+         std_high = scale(conf.high)[,1])
+
+ggplot(coef_std, aes(x = reorder(term, std_estimate), y = std_estimate)) +
+  geom_point(color = "steelblue", size = 4) +
+  geom_errorbar(aes(ymin = std_low, ymax = std_high), width = 0.3, color = "gray50") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  coord_flip() +
+  labs(
+    title = "Standardized Coefficient Plot: Main Determinants of CO₂ Emissions",
+    subtitle = "Scaled coefficients show relative importance of non-sector variables",
+    x = "",
+    y = "Standardized Coefficient (Z-score)"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.text.y = element_text(size = 11),
+    plot.title = element_text(face = "bold")
+  )
+
+
+
+```
+```{r}
+coef_df <- tidy(lm_model, conf.int = TRUE)
+sector_df <- coef_df %>%
+  filter(term %in% sector_vars) %>%
+  arrange(estimate) %>%
+  mutate(term = factor(term, levels = term))
+
+ggplot(sector_df, aes(x = term, y = estimate)) +
+  geom_point(color = "darkorange", size = 2.2) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high), width = 0.3, color = "gray50") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  coord_flip() +
+  labs(
+    title = "Sectoral Effects on Log(National CO₂ Emissions)",
+    subtitle = "Estimated emission impact by industry sector (relative to baseline)",
+    x = "Industry Sector",
+    y = "Coefficient Estimate"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    axis.text.y = element_text(size = 8),
+    plot.title = element_text(face = "bold")
+  )
+
+```
+```{r}
+ggplot(coef_std, aes(x = reorder(term, estimate), y = estimate)) +
+  geom_point(color = "steelblue", size = 4) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high), width = 0.3, color = "gray50") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  coord_flip(ylim = c(-0.02, 0.02)) +
+  scale_y_continuous(labels = scales::scientific) +
+  labs(
+    title = "Raw Coefficients: Macroeconomic and Innovation Variables",
+    subtitle = "Raw-scale visualization shows real effect magnitudes (small but statistically significant)",
+    x = "",
+    y = "Coefficient Estimate"
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+
+
+```{r}
+library(ggplot2)
+library(scales)
+
+panel_data_filtered <- panel_data %>%
+  filter(num_patents > 0, trade_emissions > 0)
+
+ggplot(panel_data_filtered, aes(x = log1p(num_patents), y = log1p(trade_emissions))) +
+  geom_point(alpha = 0.3, color = "steelblue") +
+  geom_smooth(method = "lm", color = "darkred", se = TRUE, linewidth = 1) +
+  labs(
+    title = "Relationship between Innovation Quantity and CO₂ Emissions (Filtered)",
+    subtitle = "Excludes countries with zero patents or emissions",
+    x = "Log(Number of Patents + 1)",
+    y = "Log(CO₂ Emissions + 1)"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(plot.title = element_text(face = "bold")) +
+  scale_x_continuous(labels = comma) +
+  scale_y_continuous(labels = comma)
+```
+```{r}
+change_panel_data_change <- panel_data %>%
+  arrange(iso3, year) %>%
+  group_by(iso3) %>%
+  mutate(
+    emission_change = trade_emissions - lag(trade_emissions),
+    emission_pct_change = (trade_emissions - lag(trade_emissions)) / lag(trade_emissions) * 100
+  ) %>%
+  ungroup()
+```
+
+
+
+```{r}
+countries_with_variation <- panel_data %>%
+  group_by(iso3) %>%
+  summarise(var_trade = var(trade_emissions, na.rm = TRUE)) %>%
+  filter(var_trade > 0) %>%
+  pull(iso3)
+```
+```{r}
+apanel_data_change <- panel_data %>%
+  filter(iso3 %in% countries_with_variation)
+```
+```{r}
+panel_data_change <- panel_data %>%
+  filter(iso3 %in% countries_with_variation)
+```
+```{r}
+countries_with_emissions <- panel_data %>%
+  group_by(iso3) %>%
+  summarise(var_trade = var(trade_emissions, na.rm = TRUE)) %>%
+  filter(var_trade > 0) %>%
+  pull(iso3)
+
+apanel_data_filtered <- panel_data %>%
+  filter(iso3 %in% countries_with_emissions)
+```
+
+
+```{r}
+panel_data_change <- panel_data_filtered %>%
+  arrange(iso3, year) %>%
+  group_by(iso3) %>%
+  mutate(
+    emission_change = trade_emissions,
+    emission_pct_change = 100 * (trade_emissions - lag(trade_emissions)) / lag(trade_emissions)
+  ) %>%
+  ungroup()
+summary(panel_data_change$emission_change)
+```
+
+
+```{r}
+panel_data_collapsed <- panel_data %>%
+  group_by(iso3, year) %>%
+  summarise(across(where(is.numeric), mean, na.rm = TRUE), .groups = "drop")
+```
+```{r}
+panel_data_change <- panel_data_collapsed %>%
+  arrange(iso3, year) %>%
+  group_by(iso3) %>%
+  mutate(
+    emission_change = trade_emissions - dplyr::lag(trade_emissions),
+    emission_pct_change = 100 * (trade_emissions - dplyr::lag(trade_emissions)) / dplyr::lag(trade_emissions)
+  ) %>%
+  ungroup() %>%
+  filter(
+    !is.na(emission_change),
+    emission_change != 0
+  )
+```
+```{r}
+panel_data_change %>%
+  group_by(iso3) %>%
+  summarise(mean_change = sum(emission_change, na.rm = TRUE)) %>%
+  arrange(mean_change) %>%
+  slice_head(n = 10)
+```
+```{r}
+panel_data_collapsed %>%
+  filter(iso3 == "USA") %>%
+  arrange(year) %>%
+  select(iso3, year, trade_emissions)
+```
+
+
+```{r}
+top_reducers <- panel_data_change %>%
+  group_by(iso3) %>%
+  summarise(mean_change_billion = sum(emission_change, na.rm = TRUE) / 1e9) %>%
+  arrange(mean_change_billion) %>%
+  slice_head(n = 10)
+
+ggplot(top_reducers, aes(x = reorder(iso3, mean_change_billion), y = mean_change_billion)) +
+  geom_col(fill = "firebrick", alpha = 0.8) +
+  coord_flip() +
+  labs(
+    title = "Top 10 Countries Reducing Trade Emissions (Average Annual Change)",
+    x = "Country",
+    y = "sum Annual Change in Trade Emissions (Billion Tonnes CO2)",
+    subtitle = "Negative values indicate emission reductions"
+  ) +
+  theme_minimal(base_size = 13)
+```
+```{r}
+formula_emissions2 <- as.formula(
+  paste("(emission_change) ~ 
+         num_patents + country_patent_quality_index + 
+         population + consumption_per_capita + 
+         HDD_degC_days + CDD_degC_days + carbon_intensity + 
+         LI_plus_rank +",   
+        paste(sector_vars, collapse = " + "))
+)
+lm_model2 <- lm(formula_emissions2, data = panel_data_change, na.action = na.omit)
+summary(lm_model)
+```
+```{r}
+coef_std2 <- tidy(lm_model2, conf.int = TRUE) %>%
+  filter(!grepl("Agriculture|Fishing|Mining|Food|Textiles|Wood|Paper|Coke|Chemical|Pharma|Rubber|Metal|Fabricated|Computer|Electrical|Machinery|Motor|Transport|Manufacturing|Electricity|Water|Construction|Wholesale|Land|Water_|Air_|Warehousing|Postal|Accommodation|Publishing|Telecommunications|IT_|Financial|Real_estate|Professional|Administrative|Public|Education|Health|Arts|Other|Household", term)) %>%
+  filter(term != "(Intercept)") %>%
+  mutate(
+    term = case_when(
+      term == "num_patents" ~ "Innovation Quantity (Patents)",
+      term == "country_patent_quality_index" ~ "Innovation Quality Index",
+      term == "population" ~ "Population Size",
+      term == "consumption_per_capita" ~ "Consumption per Capita",
+      term == "HDD_degC_days" ~ "Heating Degree Days",
+      term == "CDD_degC_days" ~ "Cooling Degree Days",
+      term == "carbon_intensity" ~ "Carbon Intensity of Electricity",
+      term == "LI_plus_rank" ~ "Low-Income Plus Rank",
+      TRUE ~ term
+    )
+  )
+```
+```{r}
+coef_std2 <- coef_std2 %>%
+  mutate(
+    std_estimate = scale(estimate)[,1],
+    std_low = scale(conf.low)[,1],
+    std_high = scale(conf.high)[,1]
+  )
+
+ggplot(coef_std2, aes(x = reorder(term, std_estimate), y = std_estimate)) +
+  geom_point(color = "darkorange", size = 4) +
+  geom_errorbar(aes(ymin = std_low, ymax = std_high), width = 0.3, color = "gray60") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  coord_flip() +
+  labs(
+    title = "Standardized Coefficients: Determinants of CO₂ Emission Change",
+    subtitle = "Scaled coefficients show relative impact on emission reductions",
+    x = "",
+    y = "Standardized Coefficient (Z-score)"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(axis.text.y = element_text(size = 11), plot.title = element_text(face = "bold"))
+```
+```{r}
+coef_df2 <- tidy(lm_model2, conf.int = TRUE) %>%
+  filter(!grepl("(Intercept)", term))
+
+ggplot(coef_df2, aes(x = reorder(term, estimate), y = estimate)) +
+  geom_point(color = "steelblue", size = 4) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high), width = 0.3, color = "gray50") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  coord_flip() +
+  scale_y_continuous(labels = scientific) +
+  labs(
+    title = "Raw Coefficients: Predictors of CO₂ Emission Change",
+    subtitle = "Effect sizes (in raw units) from emission change regression model",
+    x = "",
+    y = "Coefficient Estimate"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(plot.title = element_text(face = "bold"))
+```
+
+```{r}
+coef_df2 <- tidy(lm_model2, conf.int = TRUE)
+
+sector_df2 <- coef_df2 %>%
+  filter(term %in% sector_vars) %>%
+  arrange(estimate) %>%
+  mutate(term = factor(term, levels = term))
+
+ggplot(sector_df2, aes(x = term, y = estimate)) +
+  geom_point(color = "darkorange", size = 2.2) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high), width = 0.3, color = "gray50") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "red") +
+  coord_flip() +
+  labs(
+    title = "Sectoral Effects on Change in National CO2₂ Emissions",
+    subtitle = "Estimated impact of each sector’s activity on emission reduction over time",
+    x = "Industry Sector",
+    y = "Coefficient Estimate (Emission Change Model)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(axis.text.y = element_text(size = 8), plot.title = element_text(face = "bold"))
+```
+```{r}
+panel_data_change_filtered <- panel_data_change %>%
+  filter(country_patent_quality_index > 0, emission_change != 0)
+
+ggplot(panel_data_change_filtered, aes(x = country_patent_quality_index, y = emission_change)) +
+  geom_point(alpha = 0.4, color = "mediumseagreen") +
+  geom_smooth(method = "lm", color = "darkgreen", se = TRUE, linewidth = 1.1) +
+  labs(
+    title = "Innovation Quality and Change in CO₂ Emissions",
+    subtitle = "Higher patent quality may be associated with greater emission reductions",
+    x = "Patent Quality Index",
+    y = "Change in Trade Emissions"
+  ) +
+  theme_minimal(base_size = 14)
+```
+
+
+```{r}
+
+library(ggplot2)
+theme_set(
+  theme_bw(base_size = 10) +
+    theme(
+      panel.grid.major = element_line(color = "grey85", linewidth = 0.3),
+      panel.grid.minor = element_blank(),
+      axis.title = element_text(size = 9),
+      axis.text  = element_text(size = 8),
+      plot.title = element_text(face = "bold", size = 11),
+      plot.subtitle = element_text(size = 9),
+      strip.background = element_rect(fill = "white", color = "grey60"),
+      strip.text = element_text(size = 8)
+    )
+)
+```
+```{r}
+BLUE <- "#1f77b4"
+```
+
+```{r}
+ggplot(coef_std, aes(x = reorder(term, std_estimate), y = std_estimate)) +
+  geom_col(fill = BLUE, width = 0.6) +
+  geom_errorbar(aes(ymin = std_low, ymax = std_high), width = 0.2, color = BLUE) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = BLUE) +
+  coord_flip() +
+  labs(title="Determinants of National Carbon Emissions",
+       subtitle="Standardized coefficients – level model",
+       x="", y="Std. coefficient")
+
+```
+```{r}
+ggplot(sector_df, aes(x = term, y = estimate)) +
+  geom_col(fill = BLUE, width = 0.6) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high), width = 0.2, color=BLUE) +
+  geom_hline(yintercept = 0, linetype="dashed", color = BLUE) +
+  coord_flip() +
+  labs(title="Sectoral Effects on Log CO₂ Emissions",
+       subtitle="Level model",
+       x="Sector", y="Coefficient")
+
+ggplot(coef_std2, aes(x = reorder(term, std_estimate), y = std_estimate)) +
+  geom_col(fill = BLUE, width = 0.6) +
+  geom_errorbar(aes(ymin = std_low, ymax = std_high),
+                width = 0.2, color = BLUE) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "black") +
+  coord_flip() +
+  labs(
+    x = "",
+    y = "Std. coefficient"
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.border = element_blank(),
+    axis.line  = element_line(colour = "black"),
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title = element_text(size = 10),
+    axis.text  = element_text(size = 9)
+  )
+
+```
+```{r}
+ggplot(sector_df2, aes(x = term, y = estimate)) +
+  geom_col(fill = BLUE, width = 0.6) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high), width = 0.2, color=BLUE) +
+  geom_hline(yintercept = 0, linetype="dashed", color = BLUE) +
+  coord_flip() +
+  labs(title="Sectoral Effects on Change in Carbon Emissions",
+       subtitle="Δ model",
+       x="Sector", y="Coefficient")
+```
+```{r}
+ggplot(panel_data_filtered, aes(x = z_patents, y = z_emissions)) +
+  geom_point(alpha = 0.25, color = BLUE, size = 0.9) +
+  geom_smooth(method = "lm", color = BLUE, linewidth = 0.6, se=FALSE) +
+  labs(title="Innovation vs Carbon Emissions",
+       subtitle="Standardized values",
+       x="Std log patents", y="Std log emissions")
+
+```
+```{r}
+library(ggplot2)
+
+ggplot(panel_data_filtered, aes(x = z_patents, y = z_emissions)) +
+  geom_point(alpha = 0.25, colour = BLUE, size = 1) +
+  geom_smooth(method = "lm", colour = BLUE, linewidth = 0.6, se = FALSE) +
+  labs(
+    x = "Std log patents",
+    y = "Std log emissions"
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black"),
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title = element_text(size = 10),
+    axis.text  = element_text(size = 9)
+  )
+
+
+
+```
+```{r}
+library(broom)
+library(ggplot2)
+library(dplyr)
+
+coef_std <- tidy(lm_model, conf.int = TRUE) %>%
+  filter(!grepl("Agriculture|Fishing|Mining|Food|Textiles|Wood|Paper|Coke|Chemical|Pharma|Rubber|Metal|Fabricated|Computer|Electrical|Machinery|Motor|Transport|Manufacturing|Electricity|Water|Construction|Wholesale|Land|Water_|Air_|Warehousing|Postal|Accommodation|Publishing|Telecommunications|IT_|Financial|Real_estate|Professional|Administrative|Public|Education|Health|Arts|Other|Household", term)) %>%
+  filter(term != "(Intercept)") %>%
+  mutate(
+    term = case_when(
+      term == "num_patents" ~ "Patent Quantity",
+      term == "country_patent_quality_index" ~ "Patent Quality",
+      term == "population" ~ "Population",
+      term == "consumption_per_capita" ~ "Consumption per Capita",
+      term == "HDD_degC_days" ~ "Heating Degree Days",
+      term == "CDD_degC_days" ~ "Cooling Degree Days",
+      term == "carbon_intensity" ~ "Carbon Intensity",
+      term == "LI_plus_rank" ~ "Innovation Leadership Rank",
+      TRUE ~ term
+    )
+  )
+
+library(broom)
+library(ggplot2)
+library(dplyr)
+
+coef_std_lvl <- tidy(lm_model, conf.int = TRUE) %>%
+  filter(!grepl("Agriculture|Fishing|Mining|Food|Textiles|Wood|Paper|Coke|Chemical|Pharma|Rubber|Metal|Fabricated|Computer|Electrical|Machinery|Motor|Transport|Manufacturing|Electricity|Water|Construction|Wholesale|Land|Water_|Air_|Warehousing|Postal|Accommodation|Publishing|Telecommunications|IT_|Financial|Real_estate|Professional|Administrative|Public|Education|Health|Arts|Other|Household", term)) %>%
+  filter(term != "(Intercept)") %>%
+  mutate(
+    term = case_when(
+      term == "num_patents"                    ~ "Patent Quantity",
+      term == "country_patent_quality_index"    ~ "Patent Quality",
+      term == "population"                      ~ "Population",
+      term == "consumption_per_capita"          ~ "Consumption per Capita",
+      term == "HDD_degC_days"                   ~ "Heating Degree Days",
+      term == "CDD_degC_days"                   ~ "Cooling Degree Days",
+      term == "carbon_intensity"                ~ "Carbon Intensity",
+      term == "LI_plus_rank"                    ~ "Innovation Leadership Rank",
+      TRUE                                      ~ term
+    )
+  )
+
+ggplot(coef_std_lvl, aes(x = reorder(term, estimate), y = estimate)) +
+  geom_point(color = BLUE, size = 3) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high),
+                width = 0.25, color = BLUE) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "black") +
+  coord_flip() +
+  labs(
+    x = "",
+    y = "Coefficient (95% CI)"
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black"),
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title = element_text(size = 10),
+    axis.text  = element_text(size = 9)
+  )
+
+```
+
+figure 4.2.1
+```{r}
+library(broom)
+library(dplyr)
+
+coef_std_lvl <- tidy(lm_model, conf.int = TRUE) %>%
+  filter(!grepl("Agriculture|Fishing|Mining|Food|Textiles|Wood|Paper|Coke|Chemical|Pharma|Rubber|Metal|Fabricated|Computer|Electrical|Machinery|Motor|Transport|Manufacturing|Electricity|Water|Construction|Wholesale|Land|Water_|Air_|Warehousing|Postal|Accommodation|Publishing|Telecommunications|IT_|Financial|Real_estate|Professional|Administrative|Public|Education|Health|Arts|Other|Household", term)) %>%
+  filter(term != "(Intercept)") %>%
+  mutate(
+    term = case_when(
+      term == "num_patents"                    ~ "Patent Quantity",
+      term == "country_patent_quality_index"    ~ "Patent Quality",
+      term == "population"                      ~ "Population",
+      term == "consumption_per_capita"          ~ "Consumption per Capita",
+      term == "HDD_degC_days"                   ~ "Heating Degree Days",
+      term == "CDD_degC_days"                   ~ "Cooling Degree Days",
+      term == "carbon_intensity"                ~ "Carbon Intensity",
+      term == "LI_plus_rank"                    ~ "Innovation Leadership Rank",
+      TRUE                                      ~ term
+    )
+  )
+
+
+ggplot(coef_std_lvl, aes(x = reorder(term, estimate), y = estimate)) +
+  geom_point(color = "#0072B2", size = 4) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high),
+                width = 0.25,
+                color = "#0072B2") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "black") +
+  coord_flip() +
+  labs(
+    x = "",
+    y = "Coefficient Estimate"
+  ) +
+  theme_minimal(base_size = 14)
+```
+figure 4.2.2
+```{r}
+library(broom)
+library(dplyr)
+
+coef_std_delta <- tidy(lm_model2, conf.int = TRUE) %>%
+  filter(!grepl("Agriculture|Fishing|Mining|Food|Textiles|Wood|Paper|Coke|Chemical|Pharma|Rubber|Metal|Fabricated|Computer|Electrical|Machinery|Motor|Transport|Manufacturing|Electricity|Water|Construction|Wholesale|Land|Water_|Air_|Warehousing|Postal|Accommodation|Publishing|Telecommunications|IT_|Financial|Real_estate|Professional|Administrative|Public|Education|Health|Arts|Other|Household", term)) %>%
+  filter(term != "(Intercept)") %>%
+  mutate(
+    term = case_when(
+      term == "num_patents"                    ~ "Patent Quantity",
+      term == "country_patent_quality_index"    ~ "Patent Quality",
+      term == "population"                      ~ "Population",
+      term == "consumption_per_capita"          ~ "Consumption per Capita",
+      term == "HDD_degC_days"                   ~ "Heating Degree Days",
+      term == "CDD_degC_days"                   ~ "Cooling Degree Days",
+      term == "carbon_intensity"                ~ "Carbon Intensity",
+      term == "LI_plus_rank"                    ~ "Innovation Leadership Rank",
+      TRUE                                      ~ term
+    )
+  )
+
+
+ggplot(coef_std_delta, aes(x = reorder(term, estimate), y = estimate)) +
+  geom_point(color = "#0072B2", size = 4) +
+  geom_errorbar(aes(ymin = conf.low, ymax = conf.high),
+                width = 0.25,
+                color = "#0072B2") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "black") +
+  coord_flip() +
+  labs(
+    x = "",
+    y = "Coefficient Estimate"
+  ) +
+  theme_minimal(base_size = 14)
+
+```
+4.2.2.1
+```{r}
+top_reducers <- panel_data_change %>%
+  group_by(iso3) %>%
+  summarise(mean_change_billion = sum(emission_change, na.rm = TRUE) / 1e9) %>%
+  arrange(mean_change_billion) %>%
+  slice_head(n = 10)
+
+ggplot(top_reducers, aes(x = reorder(iso3, mean_change_billion), y = mean_change_billion)) +
+  geom_col(fill = "firebrick", alpha = 0.8) +
+  coord_flip() +
+  labs(
+    x = "",
+    y = "Annual Change in Trade Emissions (Billion Tonnes CO₂)"
+  ) +
+  theme_bw() +
+  theme(
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.border = element_blank(),
+    axis.line = element_line(colour = "black"),
+    plot.title = element_blank(),
+    plot.subtitle = element_blank(),
+    axis.title = element_text(size = 10),
+    axis.text  = element_text(size = 9)
+  )
+
+```
+4.2.1.1
+```{r}
+ggplot(panel_data_filtered, aes(x = z_patents, y = z_emissions)) +
+  geom_point(alpha = 0.25, size = 0.9, color = "#1F4E79") +
+  geom_smooth(method = "lm", linewidth = 0.6, se = FALSE, color = "#1F4E79") +
+  labs(
+    x = "Std log patents",
+    y = "Std log emissions"
+  ) +
+  theme_minimal(base_size = 14) +
+  theme(
+    axis.title.x = element_text(size = 10),
+    axis.title.y = element_text(size = 10)
+  )
+
+```
+
+```{r}
+library(mgcv)
+```
+
+```{r}
+gam_model <- gam(
+  log1p(trade_emissions) ~ 
+    s(num_patents) +
+    s(country_patent_quality_index) +
+    s(population) +
+    s(consumption_per_capita) +
+    s(carbon_intensity) +
+    s(HDD_degC_days) +
+    s(CDD_degC_days) +
+    LI_plus_rank +
+    s(year, k = 10),
+  data = panel_data,
+  method = "REML"
+)
+
+summary(gam_model)
+plot(gam_model, pages = 1, shade = TRUE)
+
+```
+```{r}
+
+library(glmnet)
+```
+
+```{r}
+x <- model.matrix(formula_emissions, panel_data)[, -1]
+y <- log1p(panel_data$trade_emissions)
+enet_model <- cv.glmnet(
+  x, y,
+  alpha = 0.5,   
+  nfolds = 10
+)
+
+enet_model
+coef(enet_model, s = "lambda.min")
+
+```
+```{r}
+library(ggplot2)
+library(dplyr)
+library(tibble)
+
+```
+```{r}
+plot(enet_model)
+title("Elastic Net Cross-Validation Curve (alpha = 0.5)", line = 2.5)
+```
+
+```{r}
+lasso_model <- cv.glmnet(
+  x, y,
+  alpha = 1,    
+  nfolds = 10
+)
+
+lasso_model
+coef(lasso_model, s = "lambda.min")
+```
+```{r}
+plot(lasso_model)
+title("Lasso Cross-Validation Curve (alpha = 1)", line = 2.5)
+```
+
+
+```{r}
+
+```
+```{r}
+library(randomForest)
+
+rf_model <- randomForest(
+  log1p(trade_emissions) ~ .,
+  data = panel_data[, c("trade_emissions",
+                        "num_patents",
+                        "country_patent_quality_index",
+                        "population",
+                        "consumption_per_capita",
+                        "HDD_degC_days",
+                        "CDD_degC_days",
+                        "carbon_intensity",
+                        "LI_plus_rank",
+                        sector_vars)],
+  ntree = 500,
+  importance = TRUE
+)
+
+rf_model
+importance(rf_model)
+varImpPlot(rf_model)
+
+```
+```{r}
+varImpPlot(rf_model,
+           main = "Random Forest Variable Importance",
+           pch = 20,
+           col = "#1f77b4")
+```
+
+```{r}
+library(xgboost)
+library(Matrix)
+
+dmat <- xgb.DMatrix(
+  data = as.matrix(x),
+  label = y
+)
+
+xgb_model <- xgb.cv(
+  data = dmat,
+  nrounds = 500,
+  max_depth = 5,
+  eta = 0.05,
+  subsample = 0.8,
+  objective = "reg:squarederror",
+  nfold = 5,
+  early_stopping_rounds = 20,
+  verbose = 0
+)
+
+best_nrounds <- xgb_model$best_iteration
+best_nrounds
+
+final_xgb <- xgb.train(
+  data = dmat,
+  nrounds = best_nrounds,
+  max_depth = 5,
+  eta = 0.05,
+  subsample = 0.8,
+  objective = "reg:squarederror"
+)
+
+xgb.importance(model = final_xgb)
+xgb.plot.importance(xgb.importance(model = final_xgb))
+```
+```{r}
+library(splines)
+formula_spline <- as.formula(
+  paste(
+    "log1p(trade_emissions) ~",
+    "ns(num_patents, df = 4) +",
+    "ns(country_patent_quality_index, df = 4) +",
+    "ns(population, df = 4) +",
+    "ns(consumption_per_capita, df = 4) +",
+    "ns(HDD_degC_days, df = 4) +",
+    "ns(CDD_degC_days, df = 4) +",
+    "ns(carbon_intensity, df = 4) +",
+    "ns(LI_plus_rank, df = 4) +",
+    paste(sector_vars, collapse = " + ")
+  )
+)
+
+
+spline_model <- lm(formula_spline, data = panel_data, na.action = na.omit)
+
+summary(spline_model)
+```
+```{r}
+par(mfrow = c(3, 3)) 
+termplot(
+  spline_model,
+  se = TRUE,
+  col.term = "blue",
+  col.se = "gray70",
+  main = "Spline Partial Effects"
+)
+```
+
+
